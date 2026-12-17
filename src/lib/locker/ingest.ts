@@ -1,4 +1,5 @@
 import "server-only";
+import { fire } from "@/lib/automation/hooks";
 import type { Readable } from "node:stream";
 import type { FileSource } from "@prisma/client";
 import { fileTypeFromBuffer } from "file-type";
@@ -130,6 +131,7 @@ export async function ingestStream(opts: IngestInput) {
       },
     });
     if (opts.batchId) await db.importBatch.update({ where: { id: opts.batchId }, data: { fileCount: { increment: 1 } } });
+    if (!duplicate) fire(opts.userId, "file.added", { name: file.displayName, source: file.source, type: file.extension, link: `/locker/files/${file.id}` });
     return { file, duplicateOf: duplicate };
   } catch (e) {
     await storage.remove(written.key);

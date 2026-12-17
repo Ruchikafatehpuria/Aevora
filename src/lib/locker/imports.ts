@@ -4,6 +4,8 @@ import type { FileSource } from "@prisma/client";
 import { db } from "@/lib/db";
 import { extensionOf } from "./config";
 import { IngestError, ingestStream } from "./ingest";
+import { after } from "next/server";
+import { attachArchiveToGroup, scanGroup } from "@/lib/whatsapp/scan";
 import { chatNameFromFilename, looksLikeWhatsAppChat, parseWhatsAppChat, type ParsedChat } from "./whatsapp-parser";
 import { streamToBuffer, walkZip, ZipLimitError } from "./zip";
 
@@ -61,6 +63,15 @@ async function saveChatArchive(userId: string, batchId: string, chatName: string
   }
   const sentAtByFile = new Map<string, Date>();
   for (const m of parsed.messages) for (const a of m.attachments) if (m.sentAt) sentAtByFile.set(a, m.sentAt);
+  // File the chat under its group; a watched group's new messages are read by AI after the import finishes.
+  const group = await attachArchiveToGroup(userId, archive.id, chatName);
+  if (group.watched) {
+    try {
+      after(() => scanGroup(userId, group.id).then(() => undefined));
+    } catch {
+      void scanGroup(userId, group.id);
+    }
+  }
   return { archive, sentAtByFile };
 }
 

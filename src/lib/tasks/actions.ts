@@ -1,6 +1,7 @@
 "use server";
 
 import { revalidatePath } from "next/cache";
+import { fire } from "@/lib/automation/hooks";
 import { z } from "zod";
 import { db } from "@/lib/db";
 import { requireUser } from "@/lib/auth/session";
@@ -47,6 +48,7 @@ export async function quickAddTask(raw: string, defaults: { projectId?: string |
       position: await nextPosition(user.id, "TODO"),
     },
   });
+  fire(user.id, "task.created", { title: task.title, due: dueDate ?? "", link: `/tasks?task=${task.id}` });
   revalidate();
   return { ok: true, id: task.id };
 }
@@ -90,12 +92,16 @@ export async function saveTask(id: string | null, raw: TaskInput): Promise<Actio
       where: { id },
       data: { ...data, ...(reminderChanged ? { remindedAt: null } : {}), ...(v.status && v.status !== existing.status ? statusChange(v.status) : {}) },
     });
-    if (v.status === "DONE" && existing.status !== "DONE") await spawnNextRepeat(existing.id);
+    if (v.status === "DONE" && existing.status !== "DONE") {
+      await spawnNextRepeat(existing.id);
+      fire(user.id, "task.completed", { title: existing.title, due: existing.dueDate?.toISOString().slice(0, 10) ?? "", link: `/tasks?task=${id}` });
+    }
     revalidate();
     return { ok: true, id };
   }
   const status = v.status ?? "TODO";
   const task = await db.task.create({ data: { ...data, userId: user.id, ...statusChange(status), position: await nextPosition(user.id, status) } });
+  fire(user.id, "task.created", { title: task.title, due: task.dueDate?.toISOString().slice(0, 10) ?? "", link: `/tasks?task=${task.id}` });
   revalidate();
   return { ok: true, id: task.id };
 }
@@ -111,7 +117,10 @@ export async function toggleTask(id: string, done: boolean): Promise<ActionResul
   if (!task) return { ok: false, error: "Task not found" };
   if ((task.status === "DONE") === done) return { ok: true };
   await db.task.update({ where: { id }, data: statusChange(done ? "DONE" : "TODO") });
-  if (done) await spawnNextRepeat(id);
+  if (done) {
+    await spawnNextRepeat(id);
+    fire(user.id, "task.completed", { title: task.title, due: task.dueDate?.toISOString().slice(0, 10) ?? "", link: `/tasks?task=${id}` });
+  }
   revalidate();
   return { ok: true };
 }
@@ -156,7 +165,10 @@ export async function moveTask(id: string, status: "TODO" | "IN_PROGRESS" | "DON
     position = await nextPosition(user.id, status);
   }
   await db.task.update({ where: { id }, data: { position, ...(task.status !== status ? statusChange(status) : {}) } });
-  if (status === "DONE" && task.status !== "DONE") await spawnNextRepeat(id);
+  if (status === "DONE" && task.status !== "DONE") {
+    await spawnNextRepeat(id);
+    fire(user.id, "task.completed", { title: task.title, due: task.dueDate?.toISOString().slice(0, 10) ?? "", link: `/tasks?task=${id}` });
+  }
   revalidate();
   return { ok: true };
 }

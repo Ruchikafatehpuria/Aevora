@@ -1,4 +1,5 @@
 import { Prisma } from "@prisma/client";
+import { redirect } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { db } from "@/lib/db";
 import { excerpt } from "@/lib/knowledge/shared";
@@ -10,6 +11,8 @@ export const metadata = { title: "Knowledge" };
 export default async function KnowledgePage({ searchParams }: { searchParams: Promise<{ q?: string; f?: string; tag?: string; note?: string }> }) {
   const user = await requireUser();
   const sp = await searchParams;
+  // Older links (assistant citations) open notes with ?note=.
+  if (sp.note) redirect(`/knowledge/${encodeURIComponent(sp.note)}`);
   const q = (sp.q ?? "").trim().slice(0, 200);
   const filter: NoteFilter = sp.f === "notes" || sp.f === "links" || sp.f === "pinned" ? sp.f : "all";
   const tag = sp.tag?.trim().toLowerCase().slice(0, 30) || null;
@@ -30,11 +33,10 @@ export default async function KnowledgePage({ searchParams }: { searchParams: Pr
       : {}),
   };
 
-  const [notes, tagRows, total, selected] = await Promise.all([
-    db.note.findMany({ where, orderBy: [{ pinned: "desc" }, { updatedAt: "desc" }], take: 500 }),
+  const [notes, tagRows, total] = await Promise.all([
+    db.note.findMany({ where, orderBy: [{ pinned: "desc" }, { updatedAt: "desc" }], take: 500, include: { parent: { select: { title: true, isDatabase: true } } } }),
     db.$queryRaw<{ tag: string; n: number }[]>`SELECT t AS tag, COUNT(*)::int AS n FROM "notes", unnest(tags) AS t WHERE "userId" = ${user.id} GROUP BY t ORDER BY n DESC, t ASC LIMIT 40`,
     db.note.count({ where: { userId: user.id } }),
-    sp.note ? db.note.findFirst({ where: { id: sp.note, userId: user.id } }) : null,
   ]);
 
   const list: NoteListItem[] = notes.map((n) => ({
@@ -46,11 +48,14 @@ export default async function KnowledgePage({ searchParams }: { searchParams: Pr
     pinned: n.pinned,
     sensitive: n.sensitive,
     updatedAt: n.updatedAt.toISOString(),
+    icon: n.icon,
+    isDatabase: n.isDatabase,
+    parentTitle: n.parent ? n.parent.title || "Untitled" : null,
   }));
 
   return (
     <>
-      <PageHeader title="Knowledge" description="Notes, saved links and ideas in one searchable place. The assistant can use them too." />
+      <PageHeader title="Knowledge" description="Pages, databases and saved links in one searchable place. The assistant can use them too." />
       <KnowledgeView
         notes={list}
         tags={tagRows}
@@ -58,12 +63,6 @@ export default async function KnowledgePage({ searchParams }: { searchParams: Pr
         q={q}
         filter={filter}
         tag={tag}
-        selected={
-          selected
-            ? { id: selected.id, title: selected.title, body: selected.body, url: selected.url, tags: selected.tags, pinned: selected.pinned, sensitive: selected.sensitive, updatedAt: selected.updatedAt.toISOString(), createdAt: selected.createdAt.toISOString() }
-            : null
-        }
-        missing={!!sp.note && !selected}
       />
     </>
   );

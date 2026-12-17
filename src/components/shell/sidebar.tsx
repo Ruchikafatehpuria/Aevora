@@ -6,13 +6,15 @@ import { ChevronsLeft, ChevronsRight, X } from "lucide-react";
 import { activeHref, navigation } from "@/lib/navigation";
 import { Logo } from "@/components/ui/logo";
 import { cn } from "@/lib/utils";
+import type { TreePage } from "@/lib/knowledge/tree";
+import { PageTree } from "./page-tree";
 
-export function Sidebar({ collapsed, onToggle, onClose }: { collapsed: boolean; onToggle?: () => void; onClose?: () => void }) {
+export function Sidebar({ collapsed, onToggle, onClose, pages }: { collapsed: boolean; onToggle?: () => void; onClose?: () => void; pages: TreePage[] }) {
   const pathname = usePathname();
   const current = activeHref(pathname);
   return (
-    <nav className="flex h-full flex-col border-r border-border bg-surface" aria-label="Main">
-      <div className={cn("flex h-14 items-center border-b border-border", collapsed ? "justify-center px-2" : "justify-between px-4")}>
+    <nav className="flex h-full flex-col border-r border-border bg-sidebar" aria-label="Main">
+      <div className={cn("flex h-14 items-center", collapsed ? "justify-center px-2" : "justify-between px-4")}>
         <Link href="/overview" aria-label="Syncly home">
           <Logo collapsed={collapsed} />
         </Link>
@@ -22,10 +24,11 @@ export function Sidebar({ collapsed, onToggle, onClose }: { collapsed: boolean; 
           </button>
         )}
       </div>
-      <div className="flex-1 overflow-y-auto px-3 py-4">
-        {navigation.map((group) => (
-          <div key={group.label} className="mb-5">
-            {!collapsed && <p className="mb-1.5 px-2 text-[11px] font-semibold uppercase tracking-wider text-ink-3">{group.label}</p>}
+      <div className="flex-1 overflow-y-auto px-2 pb-4 pt-1">
+        {navigation.map((group, gi) => (
+          <div key={group.label} className="mb-4">
+            {gi === 2 && !collapsed && <PageTree pages={pages} />}
+            {gi > 0 && !collapsed && <p className="mb-1 px-2 text-xs font-medium text-ink-3">{group.label}</p>}
             <ul className="space-y-0.5">
               {group.items.map(({ title, href, icon: Icon, available }) => {
                 const active = current === href;
@@ -36,12 +39,12 @@ export function Sidebar({ collapsed, onToggle, onClose }: { collapsed: boolean; 
                       title={collapsed ? title : undefined}
                       aria-current={active ? "page" : undefined}
                       className={cn(
-                        "group flex h-9 items-center gap-3 rounded-lg px-2.5 text-sm transition-colors",
-                        collapsed && "justify-center px-0",
-                        active ? "bg-primary-soft font-medium text-primary" : "text-ink-2 hover:bg-surface-2 hover:text-ink",
+                        "group flex h-8 items-center gap-2.5 rounded-md px-2 text-sm transition-colors",
+                        collapsed && "h-9 justify-center px-0",
+                        active ? "bg-surface-2 font-medium text-ink" : "text-ink-2 hover:bg-surface-2 hover:text-ink",
                       )}
                     >
-                      <Icon className={cn("h-[18px] w-[18px] shrink-0", active ? "text-primary" : "text-ink-3 group-hover:text-ink-2")} />
+                      <Icon className={cn("h-[17px] w-[17px] shrink-0", active ? "text-ink" : "text-ink-3 group-hover:text-ink-2")} />
                       {!collapsed && (
                         <>
                           <span className="truncate">{title}</span>
@@ -57,10 +60,10 @@ export function Sidebar({ collapsed, onToggle, onClose }: { collapsed: boolean; 
         ))}
       </div>
       {onToggle && (
-        <div className="border-t border-border p-3">
+        <div className="border-t border-border p-2">
           <button
             onClick={onToggle}
-            className={cn("flex h-9 w-full items-center gap-3 rounded-lg px-2.5 text-sm text-ink-3 hover:bg-surface-2 hover:text-ink", collapsed && "justify-center px-0")}
+            className={cn("flex h-8 w-full items-center gap-2.5 rounded-md px-2 text-sm text-ink-3 hover:bg-surface-2 hover:text-ink", collapsed && "justify-center px-0")}
             aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           >
             {collapsed ? <ChevronsRight className="h-4 w-4" /> : <ChevronsLeft className="h-4 w-4" />}

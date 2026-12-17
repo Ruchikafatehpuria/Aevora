@@ -36,6 +36,9 @@ model User {
   tasks          Task[]
   events         CalendarEvent[]
   notes          Note[]
+  whatsappGroups WhatsappGroup[]
+  chatInsights   ChatInsight[]
+  automations    AutomationRule[]
 }
 
 model Profile {
@@ -284,6 +287,8 @@ model WhatsappChatArchive {
   createdAt      DateTime             @default(now())
   messages       WhatsappMessage[]
   attachments    WhatsappAttachment[]
+  groupId        String?
+  group          WhatsappGroup?       @relation(fields: [groupId], references: [id], onDelete: SetNull)
 
   @@index([userId])
   @@map("whatsapp_chat_archives")
@@ -528,9 +533,114 @@ model Note {
   tags      String[] @default([])
   pinned    Boolean  @default(false)
   sensitive Boolean  @default(false)
+  /// Page tree: a note can sit inside another page or inside a database (as a row).
+  parentId  String?
+  parent    Note?    @relation("NoteTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children  Note[]   @relation("NoteTree")
+  position  Float    @default(0)
+  icon      String?
+  cover     String?
+  /// Block-editor document (BlockNote JSON). `body` keeps a markdown copy for search, AI and task finding.
+  content   Json?
+  /// A database page: its children are rows. dbSchema holds properties and view settings.
+  isDatabase Boolean @default(false)
+  dbSchema  Json?
+  /// A database row's property values, keyed by property id.
+  props     Json?
   createdAt DateTime @default(now())
   updatedAt DateTime @updatedAt
 
   @@index([userId, updatedAt])
+  @@index([userId, parentId])
   @@map("notes")
+}
+
+/// A WhatsApp chat or group the user has imported, by name. Watched groups are read by AI on each new export.
+model WhatsappGroup {
+  id             String                @id @default(cuid())
+  userId         String
+  user           User                  @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name           String
+  watched        Boolean               @default(false)
+  /// Messages sent up to this time have already been read by AI.
+  processedUntil DateTime?
+  lastScanAt     DateTime?
+  lastScanNote   String?
+  scanning       Boolean               @default(false)
+  createdAt      DateTime              @default(now())
+  archives       WhatsappChatArchive[]
+  insights       ChatInsight[]
+
+  @@unique([userId, name])
+  @@map("whatsapp_groups")
+}
+
+/// Something useful AI found in a chat: a deadline, event, link, payment, contact or key information.
+model ChatInsight {
+  id        String        @id @default(cuid())
+  userId    String
+  user      User          @relation(fields: [userId], references: [id], onDelete: Cascade)
+  groupId   String
+  group     WhatsappGroup @relation(fields: [groupId], references: [id], onDelete: Cascade)
+  kind      String
+  title     String
+  detail    String?
+  date      String?
+  time      String?
+  url       String?
+  sender    String?
+  evidence  String?
+  messageAt DateTime?
+  /// NEW, ADDED or DISMISSED
+  status    String        @default("NEW")
+  taskId    String?
+  eventId   String?
+  noteId    String?
+  createdAt DateTime      @default(now())
+
+  @@index([userId, status, createdAt])
+  @@index([groupId])
+  @@map("chat_insights")
+}
+
+/// "When <trigger> happens, do <steps>".
+model AutomationRule {
+  id           String          @id @default(cuid())
+  userId       String
+  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name         String
+  enabled      Boolean         @default(true)
+  trigger      Json
+  steps        Json
+  /// Secret part of the incoming-webhook URL, for webhook triggers.
+  hookToken    String?         @unique
+  nextRunAt    DateTime?
+  lastRunAt    DateTime?
+  lastStatus   String?
+  runCount     Int             @default(0)
+  createdAt    DateTime        @default(now())
+  updatedAt    DateTime        @updatedAt
+  runs         AutomationRun[]
+
+  @@index([userId])
+  @@index([enabled, nextRunAt])
+  @@map("automation_rules")
+}
+
+model AutomationRun {
+  id         String         @id @default(cuid())
+  ruleId     String
+  rule       AutomationRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  userId     String
+  /// SUCCESS, FAILED or RUNNING
+  status     String
+  event      Json?
+  log        Json
+  error      String?
+  startedAt  DateTime       @default(now())
+  finishedAt DateTime?
+
+  @@index([ruleId, startedAt])
+  @@index([userId, startedAt])
+  @@map("automation_runs")
 }

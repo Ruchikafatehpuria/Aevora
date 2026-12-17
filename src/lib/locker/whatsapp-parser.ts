@@ -128,5 +128,6 @@ export function parseWhatsAppChat(text: string): ParsedChat {
 /** "WhatsApp Chat with Asha.txt" → "Asha" */
 export function chatNameFromFilename(name: string) {
   const m = /WhatsApp Chat(?: with| -)?\s*(.+?)(?:\.txt|\.zip)?$/i.exec(name);
-  return m?.[1]?.trim() || null;
+  // A second download of the same export gets " (2)" added by the browser: it's still the same chat.
+  return m?.[1]?.trim().replace(/\s*\(\d{1,3}\)$/, "").trim() || null;
 }

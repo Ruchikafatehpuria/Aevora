@@ -27,8 +27,11 @@ export function ReminderPoller() {
       try {
         const res = await fetch("/api/reminders", { method: "POST" });
         if (!res.ok) return;
-        const { fired } = (await res.json()) as { fired: Fired[] };
-        if (!fired.length) return;
+        const { fired, refresh } = (await res.json()) as { fired: Fired[]; refresh?: boolean };
+        if (!fired.length) {
+          if (refresh) router.refresh();
+          return;
+        }
         if ("Notification" in window && Notification.permission === "granted") {
           for (const f of fired) {
             const n = new Notification(f.title, { body: f.body, icon: "/icon-192.png", tag: f.href });

@@ -10,15 +10,18 @@ import { ThemeToggle } from "./theme-toggle";
 import { ReminderPoller } from "./reminder-poller";
 import { UserMenu } from "./user-menu";
 import { cn } from "@/lib/utils";
+import type { TreePage } from "@/lib/knowledge/tree";
 
 const COLLAPSE_KEY = "syncly:sidebar-collapsed";
 
 export function AppShell({
   user,
   notifications,
+  pages,
   children,
 }: {
   user: { name: string; email: string };
+  pages: TreePage[];
   notifications: NotificationItem[];
   children: React.ReactNode;
 }) {
@@ -60,7 +63,7 @@ export function AppShell({
       <ReminderPoller />
       {/* Desktop sidebar */}
       <div className={cn("sticky top-0 hidden h-dvh shrink-0 transition-[width] duration-200 lg:block", collapsed ? "w-[68px]" : "w-64")}>
-        <Sidebar collapsed={collapsed} onToggle={toggleCollapsed} />
+        <Sidebar collapsed={collapsed} onToggle={toggleCollapsed} pages={pages} />
       </div>
 
       {/* Mobile drawer */}
@@ -68,7 +71,7 @@ export function AppShell({
         <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation">
           <div className="absolute inset-0 bg-black/40 animate-fade-in" onClick={() => setMobileOpen(false)} />
           <div className="absolute inset-y-0 left-0 w-72 animate-slide-up shadow-xl">
-            <Sidebar collapsed={false} onClose={() => setMobileOpen(false)} />
+            <Sidebar collapsed={false} onClose={() => setMobileOpen(false)} pages={pages} />
           </div>
         </div>
       )}

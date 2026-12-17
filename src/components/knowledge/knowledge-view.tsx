@@ -3,7 +3,7 @@
 import { useEffect, useState, useTransition } from "react";
 import Link from "next/link";
 import { usePathname, useRouter, useSearchParams } from "next/navigation";
-import { BookMarked, Link2, Lock, NotebookPen, Pin, Plus, Search, Tag, X } from "lucide-react";
+import { BookMarked, Link2, Lock, NotebookPen, Plus, Search, Star, Table2, X } from "lucide-react";
 import { createNote } from "@/lib/knowledge/actions";
 import { hostOf } from "@/lib/knowledge/shared";
 import { cn } from "@/lib/utils";
@@ -12,10 +12,10 @@ import { Card } from "@/components/ui/card";
 import { Alert, EmptyState } from "@/components/ui/feedback";
 import { Field, Input, Textarea } from "@/components/ui/input";
 import { Modal } from "@/components/ui/modal";
-import { NoteEditor, type FullNote } from "./note-editor";
+import { PageIcon } from "@/components/shell/page-icon";
 
 export type NoteFilter = "all" | "notes" | "links" | "pinned";
-export type NoteListItem = { id: string; title: string; excerpt: string; url: string | null; tags: string[]; pinned: boolean; sensitive: boolean; updatedAt: string };
+export type NoteListItem = { id: string; title: string; excerpt: string; url: string | null; tags: string[]; pinned: boolean; sensitive: boolean; updatedAt: string; icon: string | null; isDatabase: boolean; parentTitle: string | null };
 
 function when(iso: string) {
   const d = new Date(iso);
@@ -28,7 +28,7 @@ function when(iso: string) {
 }
 
 export function KnowledgeView({
-  notes, tags, total, q, filter, tag, selected, missing,
+  notes, tags, total, q, filter, tag,
 }: {
   notes: NoteListItem[];
   tags: { tag: string; n: number }[];
@@ -36,8 +36,6 @@ export function KnowledgeView({
   q: string;
   filter: NoteFilter;
   tag: string | null;
-  selected: FullNote | null;
-  missing: boolean;
 }) {
   const router = useRouter();
   const pathname = usePathname();
@@ -65,30 +63,33 @@ export function KnowledgeView({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [search]);
 
-  const newNote = () =>
+  const newPage = (isDatabase = false) =>
     startCreate(async () => {
       setError(null);
-      const res = await createNote({ tags: tag ? [tag] : [] });
-      if (res.ok) router.push(href({ note: res.id }));
+      const res = await createNote({ tags: tag ? [tag] : [], isDatabase });
+      if (res.ok) router.push(`/knowledge/${res.id}`);
       else setError(res.error);
     });
 
   const filters: { key: NoteFilter; label: string }[] = [
     { key: "all", label: "All" },
-    { key: "notes", label: "Notes" },
+    { key: "notes", label: "Pages" },
     { key: "links", label: "Links" },
-    { key: "pinned", label: "Pinned" },
+    { key: "pinned", label: "Favorites" },
   ];
   const filtered = !!q || filter !== "all" || !!tag;
 
   return (
-    <div className="grid gap-6 lg:grid-cols-[340px_minmax(0,1fr)]">
-      <section className={cn("min-w-0 space-y-3", selected && "hidden lg:block")} aria-label="Notes">
-        <div className="flex gap-2">
-          <Button onClick={newNote} loading={creating} className="flex-1">
-            <NotebookPen className="h-4 w-4" /> New note
+    <div className="mx-auto max-w-3xl">
+      <section className="min-w-0 space-y-3" aria-label="Pages">
+        <div className="flex flex-wrap gap-2">
+          <Button onClick={() => newPage()} loading={creating}>
+            <NotebookPen className="h-4 w-4" /> New page
           </Button>
-          <Button variant="secondary" onClick={() => setLinkOpen(true)} className="flex-1">
+          <Button variant="secondary" onClick={() => newPage(true)} disabled={creating}>
+            <Table2 className="h-4 w-4" /> New database
+          </Button>
+          <Button variant="secondary" onClick={() => setLinkOpen(true)}>
             <Link2 className="h-4 w-4" /> Save link
           </Button>
         </div>
@@ -96,7 +97,7 @@ export function KnowledgeView({
 
         <div className="relative">
           <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-ink-3" aria-hidden />
-          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search notes and links" aria-label="Search notes" className="pl-9" />
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Search pages and links" aria-label="Search pages" className="pl-9" />
         </div>
 
         <div className="flex flex-wrap gap-1" role="group" aria-label="Show">
@@ -105,7 +106,7 @@ export function KnowledgeView({
               key={f.key}
               href={href({ f: f.key === "all" ? null : f.key })}
               aria-current={filter === f.key ? "page" : undefined}
-              className={cn("rounded-full px-3 py-1 text-sm", filter === f.key ? "bg-primary-soft font-medium text-primary" : "text-ink-2 hover:bg-surface-2 hover:text-ink")}
+              className={cn("rounded-md px-2.5 py-1 text-sm", filter === f.key ? "bg-surface-2 font-medium text-ink" : "text-ink-3 hover:bg-surface-2 hover:text-ink")}
             >
               {f.label}
             </Link>
@@ -133,34 +134,31 @@ export function KnowledgeView({
           {notes.length === 0 ? (
             <EmptyState
               icon={filtered ? Search : BookMarked}
-              title={filtered ? "Nothing matches" : total === 0 ? "Your knowledge base is empty" : "No notes here"}
+              title={filtered ? "Nothing matches" : total === 0 ? "Your knowledge base is empty" : "Nothing here"}
               description={
                 filtered
                   ? "Try another search, filter or tag."
-                  : "Write notes, keep lecture summaries, or save useful links. Tag them to find them later."
+                  : "Write pages, build databases of anything you track, or save useful links. Type / in a page for headings, to-dos, tables and sub-pages."
               }
             />
           ) : (
             <ul className="divide-y divide-border">
               {notes.map((n) => (
                 <li key={n.id}>
-                  <Link
-                    href={href({ note: n.id })}
-                    aria-current={selected?.id === n.id ? "page" : undefined}
-                    className={cn("block px-4 py-3 hover:bg-surface-2", selected?.id === n.id && "bg-primary-soft hover:bg-primary-soft")}
-                  >
-                    <div className="flex items-center gap-1.5">
-                      {n.url ? <Link2 className="h-3.5 w-3.5 shrink-0 text-accent" aria-label="Link" /> : null}
+                  <Link href={`/knowledge/${n.id}`} className="block px-4 py-3 hover:bg-surface-2">
+                    <div className="flex items-center gap-2">
+                      {n.url ? <Link2 className="h-4 w-4 shrink-0 text-accent" aria-label="Link" /> : <PageIcon icon={n.icon} isDatabase={n.isDatabase} className="h-4 w-4 text-[15px]" />}
                       <span className={cn("truncate text-sm font-medium", n.title ? "text-ink" : "text-ink-3")}>{n.title || "Untitled"}</span>
                       {n.sensitive && <Lock className="h-3 w-3 shrink-0 text-ink-3" aria-label="Private" />}
-                      {n.pinned && <Pin className="ml-auto h-3 w-3 shrink-0 fill-current text-primary" aria-label="Pinned" />}
+                      {n.pinned && <Star className="ml-auto h-3.5 w-3.5 shrink-0 fill-amber-400 text-amber-400" aria-label="Favorite" />}
                     </div>
-                    <p className="mt-0.5 line-clamp-2 text-xs text-ink-2">
+                    <p className="mt-0.5 line-clamp-2 pl-6 text-xs text-ink-2">
                       {n.url && <span className="text-ink-3">{hostOf(n.url)}{n.excerpt ? " · " : ""}</span>}
-                      {n.excerpt || (!n.url && <span className="text-ink-3">{n.sensitive ? "Private note" : "Empty note"}</span>)}
+                      {n.excerpt || (!n.url && <span className="text-ink-3">{n.sensitive ? "Private page" : n.isDatabase ? "Database" : "Empty page"}</span>)}
                     </p>
-                    <div className="mt-1 flex items-center gap-2 text-[11px] text-ink-3">
+                    <div className="mt-1 flex items-center gap-2 pl-6 text-[11px] text-ink-3">
                       <span>{when(n.updatedAt)}</span>
+                      {n.parentTitle && <span className="truncate">in {n.parentTitle}</span>}
                       {n.tags.slice(0, 3).map((t) => <span key={t}>#{t}</span>)}
                     </div>
                   </Link>
@@ -172,21 +170,7 @@ export function KnowledgeView({
         {notes.length > 0 && <p className="text-center text-xs text-ink-3">{notes.length === 500 ? "Showing the 500 most recent. Search to find older ones." : `${notes.length} of ${total}`}</p>}
       </section>
 
-      <section className={cn("min-w-0", !selected && "hidden lg:block")} aria-label="Open note">
-        {selected ? (
-          <NoteEditor key={selected.id} note={selected} backHref={href({ note: null })} onDeleted={() => router.replace(href({ note: null }))} />
-        ) : (
-          <Card className="h-full">
-            <EmptyState
-              icon={missing ? X : Tag}
-              title={missing ? "That note no longer exists" : "Pick a note or start a new one"}
-              description="Notes save automatically as you type. Use # tags, - [ ] checklists and links. Mark a note private to keep it away from AI."
-            />
-          </Card>
-        )}
-      </section>
-
-      <SaveLinkModal open={linkOpen} onClose={() => setLinkOpen(false)} onSaved={(id) => router.push(href({ note: id }))} defaultTag={tag} />
+      <SaveLinkModal open={linkOpen} onClose={() => setLinkOpen(false)} onSaved={(id) => router.push(`/knowledge/${id}`)} defaultTag={tag} />
     </div>
   );
 }

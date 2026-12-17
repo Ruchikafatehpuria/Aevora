@@ -17,7 +17,11 @@ Syncly is an AI-powered workspace for planning, learning, research, documents an
 | **AI Assistant (Syncly Brain)**: chat with saved conversations, answers grounded in your files with [n] citations to file + page, "Ask about this file", knows your tasks and calendar, proposes tasks you add with one click | ✅ Built |
 | **Tasks & Projects**: natural-language quick add, list and Kanban board (drag and drop), projects, priorities, repeats, reminders, "Find tasks & deadlines" in any file (AI, confirmed before adding) | ✅ Built |
 | **Scheduler**: month and week calendar, events (timed or all-day) with reminders, task due dates, day agenda, Today card on Home | ✅ Built |
-| Knowledge, Learn, Career, Automation, Create, Finance, Collaboration, Analytics | 🚧 In development (honest placeholder pages) |
+| **Knowledge (pages)**: block editor with a `/` menu (headings, to-dos, lists, quotes, code, tables, images by link) and drag handles; nested pages in a sidebar tree with Favorites; icons and covers; databases with table and board views and Text, Number, Select, Status, Date, Checkbox and Link properties; tags, saved links, private pages; the assistant cites pages | ✅ Built |
+| **WhatsApp groups**: watch chosen groups; AI reads each new export (only unseen messages) and pulls out deadlines, exams, meetings, links, payments, contacts and announcements to add to Tasks, Calendar or Knowledge | ✅ Built |
+| **Automation**: "when → do" rules with run history. Triggers: schedule, WhatsApp finding, new file, task created/completed, database row change, incoming webhook, manual. Steps: filter, create task/event/page, notify, email me, ask AI, today's agenda, call a URL (Slack/Discord/Teams/any API; private addresses blocked) | ✅ Built |
+| **Connections** page: what works now and how to set it up; GitHub, Google, Microsoft 365, Telegram, WhatsApp Cloud API, Notion, LinkedIn listed as coming next | ✅ Built (OAuth connectors next) |
+| Learn, Career, Create, Finance, Collaboration, Analytics | 🚧 In development (honest placeholder pages) |
 | Online deployment (Render + Supabase + Brevo) | 🟡 Code ready (`render.yaml`, S3 storage driver); waiting on account setup |
 
 ### AI Assistant (Syncly Brain)

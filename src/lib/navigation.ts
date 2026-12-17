@@ -1,6 +1,6 @@
 import {
   LayoutDashboard, Sparkles, Inbox, FolderClosed, BookMarked, CalendarClock, KanbanSquare, GraduationCap, Compass,
-  Workflow, PenTool, Wallet, Users, BarChart3, UserRound, Settings, type LucideIcon,
+  Workflow, PenTool, MessageCircle, Plug, Wallet, Users, BarChart3, UserRound, Settings, type LucideIcon,
 } from "lucide-react";
 
 export type NavItem = {
@@ -28,6 +28,7 @@ export const navigation: NavGroup[] = [
     label: "Workspace",
     items: [
       { title: "Knowledge", href: "/knowledge", icon: BookMarked, description: "Notes, saved links and tags the assistant can search", available: true },
+      { title: "WhatsApp groups", href: "/whatsapp", icon: MessageCircle, description: "AI reads the groups you choose and pulls out deadlines, events and links", available: true },
       { title: "Scheduler", href: "/scheduler", icon: CalendarClock, description: "Calendar, events and reminders", available: true },
       { title: "Tasks & Projects", href: "/tasks", icon: KanbanSquare, description: "Tasks, projects, boards, repeats and reminders", available: true },
     ],
@@ -42,7 +43,8 @@ export const navigation: NavGroup[] = [
   {
     label: "Build",
     items: [
-      { title: "Automation", href: "/automation", icon: Workflow, description: "Workflows and personal AI agents", available: false },
+      { title: "Automation", href: "/automation", icon: Workflow, description: "When something happens, do these steps: tasks, reminders, AI, webhooks", available: true },
+      { title: "Connections", href: "/connections", icon: Plug, description: "WhatsApp, GitHub, Google, Slack, Discord and other apps", available: true },
       { title: "Create", href: "/create", icon: PenTool, description: "Documents, presentations, diagrams, portfolios", available: false },
     ],
   },
