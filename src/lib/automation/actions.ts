@@ -8,7 +8,7 @@ import { rateLimit } from "@/lib/rate-limit";
 import { parseDbSchema } from "@/lib/knowledge/pages";
 import { tzFor } from "./effects";
 import { nextRunAt, runRule } from "./engine";
-import { RuleInput, TEMPLATES } from "./types";
+import { RuleInput } from "./types";
 
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -54,12 +54,6 @@ export async function saveRule(id: string | null, raw: unknown): Promise<Result<
   const rule = await db.automationRule.create({ data: { ...data, userId: user.id, hookToken: v.trigger.type === "webhook" ? newToken() : null } });
   refresh();
   return { ok: true, id: rule.id };
-}
-
-export async function createFromTemplate(index: number): Promise<Result<{ id: string }>> {
-  const t = TEMPLATES[index];
-  if (!t) return { ok: false, error: "Unknown template." };
-  return saveRule(null, t.rule);
 }
 
 export async function setRuleEnabled(id: string, enabled: boolean): Promise<Result> {

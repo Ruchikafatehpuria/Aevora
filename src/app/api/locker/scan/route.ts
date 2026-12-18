@@ -28,7 +28,13 @@ export async function POST(req: NextRequest) {
   }
   const form = await req.formData().catch(() => null);
   const file = form?.get("file");
-  const parsed = meta.safeParse(JSON.parse(String(form?.get("meta") ?? "null")));
+  let rawMeta: unknown = null;
+  try {
+    rawMeta = JSON.parse(String(form?.get("meta") ?? "null"));
+  } catch {
+    // Reported as an invalid scan below.
+  }
+  const parsed = meta.safeParse(rawMeta);
   if (!(file instanceof File) || !parsed.success) return NextResponse.json({ error: "Invalid scan" }, { status: 400 });
 
   const ext = file.type === "application/pdf" ? "pdf" : file.type === "image/jpeg" ? "jpg" : null;

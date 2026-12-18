@@ -88,7 +88,9 @@ export async function login(_: FormState, formData: FormData): Promise<FormState
 
   await createSession(user.id);
   const next = String(formData.get("next") ?? "");
-  redirect(user.emailVerified ? (next.startsWith("/") && !next.startsWith("//") ? next : "/overview") : "/verify-email");
+  // Only paths inside the app: "//x" and "/\\x" would leave the site.
+  const safe = /^\/(?![\/\\])[^\s\\]*$/.test(next) ? next : "/overview";
+  redirect(user.emailVerified ? safe : "/verify-email");
 }
 
 export async function logout() {

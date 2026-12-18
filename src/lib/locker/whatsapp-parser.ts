@@ -68,6 +68,33 @@ function toDate(h: Header, order: ParsedChat["dateOrder"]): Date | null {
   return date.getUTCMonth() === mo - 1 && date.getUTCDate() === d ? date : null;
 }
 
+const NOTICE =
+  /^(?:.{1,80} (?:added|removed|left|joined using|changed (?:the subject|this group's|the group|their phone number|to)|created (?:group|this group)|deleted this group's|pinned a message|was added|turned (?:on|off))|You(?:'re| are) now an admin|Messages and calls are end-to-end encrypted|This message was deleted|Waiting for this message)/i;
+
+/**
+ * Days and months are both 12 or less in every line, so the order can't be read off the numbers. A chat only moves
+ * forward in time and isn't from the future: pick the order that breaks those rules least.
+ */
+function guessOrder(headers: Header[]): ParsedChat["dateOrder"] {
+  const limit = Date.now() + 2 * 86_400_000;
+  const cost = (order: ParsedChat["dateOrder"]) => {
+    let bad = 0;
+    let prev = 0;
+    for (const h of headers) {
+      const t = toDate(h, order)?.getTime();
+      if (t === undefined) {
+        bad += 2;
+        continue;
+      }
+      if (t < prev - 60_000) bad++;
+      if (t > limit) bad += 2;
+      prev = t;
+    }
+    return bad;
+  };
+  return cost("MDY") < cost("DMY") ? "MDY" : "DMY";
+}
+
 export function looksLikeWhatsAppChat(text: string) {
   const lines = text.split(/\r?\n/).slice(0, 50);
   return lines.filter((l) => matchHeader(l)).length >= Math.min(3, Math.max(1, lines.filter(Boolean).length / 2));
@@ -75,14 +102,14 @@ export function looksLikeWhatsAppChat(text: string) {
 
 export function parseWhatsAppChat(text: string): ParsedChat {
   const lines = text.split(/\r?\n/);
-  const entries: { header: Header; body: string[] }[] = [];
+  const entries: { header: Header; body: string[]; raw: string }[] = [];
   let platform: ParsedChat["platform"] = "unknown";
 
   for (const line of lines) {
     const hit = matchHeader(line);
     if (hit) {
       if (platform === "unknown") platform = hit.platform;
-      entries.push({ header: hit.header, body: [hit.header.rest] });
+      entries.push({ header: hit.header, body: [hit.header.rest], raw: line });
     } else if (entries.length) {
       entries[entries.length - 1]!.body.push(line.replace(INVISIBLE, ""));
     }
@@ -94,12 +121,19 @@ export function parseWhatsAppChat(text: string): ParsedChat {
   if (entries.some((e) => e.header.a > 31)) [order, assumed] = ["YMD", false];
   else if (entries.some((e) => e.header.a > 12)) [order, assumed] = ["DMY", false];
   else if (entries.some((e) => e.header.b > 12)) [order, assumed] = ["MDY", false];
+  else if (entries.length > 1) order = guessOrder(entries.map((e) => e.header));
 
   const messages = entries.map((e, seq): ParsedMessage => {
     const full = e.body.join("\n");
     const sep = full.indexOf(": ");
-    // Lines without "Sender: " are system notices ("Messages are end-to-end encrypted", "X added Y").
-    const isSystem = sep === -1 || sep > 80;
+    // Lines without "Sender: " are system notices ("Messages are end-to-end encrypted", "X added Y"). iPhone writes
+    // notices as "Group name: ‎X added Y" (with an invisible mark), and Android subject changes can contain ": ".
+    const after = sep === -1 ? "" : e.raw.slice(e.raw.indexOf(": ", e.raw.length - full.split("\n")[0]!.length - 1) + 2);
+    const isSystem =
+      sep === -1 ||
+      sep > 80 ||
+      (after.startsWith("\u200e") && NOTICE.test(full.slice(sep + 2).replace(INVISIBLE, ""))) ||
+      / changed (?:the subject|the group description|this group's)/i.test(full.slice(0, sep));
     const sender = isSystem ? null : full.slice(0, sep).trim();
     let body = isSystem ? full : full.slice(sep + 2);
     const attachments: string[] = [];

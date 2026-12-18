@@ -1,12 +1,11 @@
 import "server-only";
-import { lookup } from "node:dns/promises";
-import { isIP } from "node:net";
 import { db } from "@/lib/db";
 import { generateText, aiConfigured } from "@/lib/ai/providers";
 import { sendMail } from "@/lib/email";
 import { rateLimit } from "@/lib/rate-limit";
 import { addDays, dateToYmd, isValidHm, todayIn, toZoned, weekday, zonedToUtc } from "@/lib/time";
 import { createEventFor, createPageFor, createTaskFor, notifyUser, resolveDate, tzFor } from "./effects";
+import { safeFetch } from "./safe-fetch";
 import { RuleInput, Step, Trigger, type TriggerType } from "./types";
 
 type Vars = Record<string, string>;
@@ -14,7 +13,7 @@ type LogEntry = { step: string; ok: boolean; message: string };
 
 /** Fills {{name}} placeholders from vars; unknown names become empty. */
 export function render(template: string, vars: Vars) {
-  return template.replace(/\{\{\s*([\w.<>-]+)\s*\}\}/g, (_m, k: string) => vars[k] ?? "");
+  return template.replace(/\{\{\s*([\w.<>-]+)\s*\}\}/g, (_m, k: string) => (Object.hasOwn(vars, k) ? vars[k]! : ""));
 }
 
 /** Flattens an event payload into event.* variables (nested JSON as dotted names, depth 3). */
@@ -63,29 +62,6 @@ export async function emitEvent(userId: string, type: Exclude<TriggerType, "manu
     // Automations must never break the action that triggered them.
     console.error("emitEvent", type, e);
   }
-}
-
-/** Blocks requests to this machine and private networks (the server must not be used to reach them). */
-async function assertPublicUrl(raw: string) {
-  let u: URL;
-  try {
-    u = new URL(raw);
-  } catch {
-    throw new Error("That URL isn't valid");
-  }
-  if (u.protocol !== "https:" && u.protocol !== "http:") throw new Error("Only http and https URLs are allowed");
-  const host = u.hostname.replace(/^\[|\]$/g, "");
-  const addrs = isIP(host) ? [{ address: host }] : await lookup(host, { all: true }).catch(() => []);
-  if (!addrs.length) throw new Error(`Couldn't find ${host}`);
-  for (const { address } of addrs) {
-    const a = address.toLowerCase();
-    const v4 = a.startsWith("::ffff:") ? a.slice(7) : a;
-    const [p, q] = v4.split(".").map(Number);
-    const privateV4 = isIP(v4) === 4 && (p === 10 || p === 127 || p === 0 || (p === 169 && q === 254) || (p === 172 && q! >= 16 && q! <= 31) || (p === 192 && q === 168) || (p === 100 && q! >= 64 && q! <= 127));
-    const privateV6 = isIP(a) === 6 && !a.startsWith("::ffff:") && (a === "::1" || a === "::" || a.startsWith("fc") || a.startsWith("fd") || a.startsWith("fe80"));
-    if (privateV4 || privateV6) throw new Error("Calls to private or local network addresses aren't allowed");
-  }
-  return u;
 }
 
 async function agendaText(userId: string) {
@@ -161,7 +137,7 @@ async function runStep(userId: string, step: Step, vars: Vars): Promise<{ messag
     }
     case "notify": {
       const link = r(step.link);
-      await notifyUser(userId, { title: r(step.title) || "Automation", body: r(step.body), href: link.startsWith("/") ? link : null });
+      await notifyUser(userId, { title: r(step.title) || "Automation", body: r(step.body), href: /^\/(?![\/\\])/.test(link) ? link : null });
       return { message: "Sent a notification" };
     }
     case "email_me": {
@@ -188,19 +164,14 @@ async function runStep(userId: string, step: Step, vars: Vars): Promise<{ messag
     }
     case "http": {
       if (!(await rateLimit(`auto-http:${userId}`, 120, 3600))) throw new Error("Too many web calls this hour");
-      const url = await assertPublicUrl(r(step.url));
+      // Values go into the URL encoded, so they can't change its path or add query parameters.
+      const url = render(step.url, Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, encodeURIComponent(v)]))).trim();
       const body = step.method === "POST" ? render(step.body, Object.fromEntries(Object.entries(vars).map(([k, v]) => [k, JSON.stringify(v).slice(1, -1)]))) : undefined;
-      const res = await fetch(url, {
-        method: step.method,
-        headers: body ? { "content-type": body.trim().startsWith("{") || body.trim().startsWith("[") ? "application/json" : "text/plain" } : undefined,
-        body,
-        redirect: "error",
-        signal: AbortSignal.timeout(15_000),
-      });
-      const text = (await res.text()).slice(0, 50_000);
-      Object.assign(vars, { "http.status": String(res.status), "http.body": text });
-      if (!res.ok) throw new Error(`${url.hostname} answered ${res.status}: ${text.slice(0, 120)}`);
-      return { message: `${step.method} ${url.hostname} → ${res.status}` };
+      const json = !!body && /^\s*[{[]/.test(body);
+      const res = await safeFetch(url, { method: step.method, body, contentType: json ? "application/json" : "text/plain" });
+      Object.assign(vars, { "http.status": String(res.status), "http.body": res.text });
+      if (!res.ok) throw new Error(`${res.host} answered ${res.status}: ${res.text.slice(0, 120)}`);
+      return { message: `${step.method} ${res.host} → ${res.status}` };
     }
   }
 }
@@ -211,35 +182,55 @@ export async function runRule(ruleId: string, data: Record<string, unknown> = {}
   if (!rule) return null;
   const log: LogEntry[] = [];
   if (!(await rateLimit(`auto-run:${rule.userId}`, 300, 3600))) {
-    log.push({ step: "limit", ok: false, message: "Too many automation runs this hour (300)" });
-    return db.automationRun.create({ data: { ruleId, userId: rule.userId, status: "FAILED", event: data as object, log, error: log[0]!.message, finishedAt: new Date() } });
+    // Not recorded as a run (a flood would fill the history); the user hears about it once an hour at most.
+    if (await rateLimit(`auto-run-warn:${rule.userId}`, 1, 3600)) {
+      await notifyUser(rule.userId, { title: "⚠️ Automations paused for this hour", body: "More than 300 automation runs in one hour. Extra runs are skipped until the hour is over.", href: "/automation" });
+    }
+    return null;
   }
   const run = await db.automationRun.create({ data: { ruleId, userId: rule.userId, status: "RUNNING", event: data as object, log: [] } });
-  const parsed = RuleInput.safeParse({ name: rule.name, enabled: rule.enabled, trigger: rule.trigger, steps: rule.steps });
-  const tz = await tzFor(rule.userId);
-  const vars: Vars = { ...eventVars(data), today: todayIn(tz), now: `${todayIn(tz)} ${toZoned(new Date(), tz).hm}` };
   let error: string | null = null;
-  if (!parsed.success) error = "This automation's settings are invalid. Open and save it again.";
-  else {
-    for (const [i, step] of parsed.data.steps.entries()) {
-      try {
-        const out = await runStep(rule.userId, step, vars);
-        log.push({ step: `${i + 1}. ${step.type}`, ok: true, message: out.message });
-        if (out.stop) break;
-      } catch (e) {
-        error = e instanceof Error ? e.message : "Step failed";
-        log.push({ step: `${i + 1}. ${step.type}`, ok: false, message: error });
-        break;
+  try {
+    const parsed = RuleInput.safeParse({ name: rule.name, enabled: rule.enabled, trigger: rule.trigger, steps: rule.steps });
+    const tz = await tzFor(rule.userId);
+    const vars: Vars = { ...eventVars(data), today: todayIn(tz), now: `${todayIn(tz)} ${toZoned(new Date(), tz).hm}` };
+    if (!parsed.success) error = "This automation's settings are invalid. Open and save it again.";
+    else {
+      for (const [i, step] of parsed.data.steps.entries()) {
+        try {
+          const out = await runStep(rule.userId, step, vars);
+          log.push({ step: `${i + 1}. ${step.type}`, ok: true, message: out.message });
+          if (out.stop) break;
+        } catch (e) {
+          error = e instanceof Error ? e.message : "Step failed";
+          log.push({ step: `${i + 1}. ${step.type}`, ok: false, message: error });
+          break;
+        }
       }
     }
+  } catch (e) {
+    error = e instanceof Error ? e.message : "The automation stopped unexpectedly";
   }
   const status = error ? "FAILED" : "SUCCESS";
-  await db.automationRule.update({ where: { id: ruleId }, data: { lastRunAt: new Date(), lastStatus: status, runCount: { increment: 1 } } });
-  if (error) await notifyUser(rule.userId, { title: `⚠️ Automation failed: ${rule.name}`, body: error, href: `/automation/${ruleId}` });
-  // Keep the last 50 runs per automation.
-  const old = await db.automationRun.findMany({ where: { ruleId }, orderBy: { startedAt: "desc" }, skip: 50, select: { id: true } });
-  if (old.length) await db.automationRun.deleteMany({ where: { id: { in: old.map((o) => o.id) } } });
-  return db.automationRun.update({ where: { id: run.id }, data: { status, log, error, finishedAt: new Date() } });
+  const finished = await db.automationRun.update({ where: { id: run.id }, data: { status, log, error, finishedAt: new Date() } });
+  try {
+    await db.automationRule.update({ where: { id: ruleId }, data: { lastRunAt: new Date(), lastStatus: status, runCount: { increment: 1 } } });
+    if (error) await notifyUser(rule.userId, { title: `⚠️ Automation failed: ${rule.name}`, body: error, href: `/automation/${ruleId}` });
+    // Keep the last 50 runs per automation.
+    const old = await db.automationRun.findMany({ where: { ruleId }, orderBy: { startedAt: "desc" }, skip: 50, select: { id: true } });
+    if (old.length) await db.automationRun.deleteMany({ where: { id: { in: old.map((o) => o.id) } } });
+  } catch (e) {
+    console.error("runRule bookkeeping", e);
+  }
+  return finished;
+}
+
+/** Runs left RUNNING by a crash or timeout are marked failed after 10 minutes. */
+export async function sweepStuckRuns(userId?: string) {
+  await db.automationRun.updateMany({
+    where: { status: "RUNNING", startedAt: { lt: new Date(Date.now() - 10 * 60_000) }, ...(userId ? { userId } : {}) },
+    data: { status: "FAILED", error: "Stopped before finishing (server timeout or restart)", finishedAt: new Date() },
+  });
 }
 
 /** The next time a schedule fires after `from`, in the user's timezone. */
@@ -269,6 +260,7 @@ export function nextRunAt(trigger: Trigger, tz: string, from = new Date()): Date
 /** Runs scheduled automations that are due (for one user, or everyone from the cron route). */
 export async function runDueSchedules(userId?: string) {
   const now = new Date();
+  await sweepStuckRuns(userId);
   const due = await db.automationRule.findMany({ where: { enabled: true, nextRunAt: { lte: now }, ...(userId ? { userId } : {}) }, take: 50 });
   let ran = 0;
   for (const rule of due) {

@@ -38,6 +38,11 @@ export async function addInsight(id: string, as: "task" | "event" | "page"): Pro
   const user = await requireUser();
   const i = await db.chatInsight.findFirst({ where: { id, userId: user.id }, include: { group: { select: { name: true } } } });
   if (!i) return { ok: false, error: "This item no longer exists." };
+  // Already added this way: open it instead of making a copy (double clicks, a second tab).
+  if (as === "task" && i.taskId) return { ok: true, href: `/tasks?task=${i.taskId}` };
+  if (as === "event" && i.eventId && i.date) return { ok: true, href: `/scheduler?date=${i.date}&event=${i.eventId}` };
+  if (as === "page" && i.noteId) return { ok: true, href: `/knowledge/${i.noteId}` };
+  if (!(await rateLimit(`insight-add:${id}:${as}`, 1, 20))) return { ok: false, error: "Already adding this. Give it a second." };
   const source = [i.sender ? `From ${i.sender}` : null, `in ${i.group.name}`].filter(Boolean).join(" ");
   const notes = [i.detail, i.url, i.evidence ? `“${i.evidence}”` : null, source].filter(Boolean).join("\n");
   let href: string;
@@ -64,7 +69,8 @@ export async function addInsight(id: string, as: "task" | "event" | "page"): Pro
 
 export async function dismissInsight(id: string, dismissed = true): Promise<Result> {
   const user = await requireUser();
-  await db.chatInsight.updateMany({ where: { id, userId: user.id }, data: { status: dismissed ? "DISMISSED" : "NEW" } });
+  // Only moves between "to review" and "dismissed": an added item stays added.
+  await db.chatInsight.updateMany({ where: { id, userId: user.id, status: dismissed ? "NEW" : "DISMISSED" }, data: { status: dismissed ? "DISMISSED" : "NEW" } });
   refresh();
   return { ok: true };
 }

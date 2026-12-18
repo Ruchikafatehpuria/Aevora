@@ -524,31 +524,33 @@ model UploadChunk {
 
 /// A note or a saved link (a note with a url). Private notes are never sent to AI.
 model Note {
-  id        String   @id @default(cuid())
-  userId    String
-  user      User     @relation(fields: [userId], references: [id], onDelete: Cascade)
-  title     String   @default("")
-  body      String   @default("")
-  url       String?
-  tags      String[] @default([])
-  pinned    Boolean  @default(false)
-  sensitive Boolean  @default(false)
+  id         String   @id @default(cuid())
+  userId     String
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+  title      String   @default("")
+  body       String   @default("")
+  url        String?
+  tags       String[] @default([])
+  pinned     Boolean  @default(false)
+  sensitive  Boolean  @default(false)
   /// Page tree: a note can sit inside another page or inside a database (as a row).
-  parentId  String?
-  parent    Note?    @relation("NoteTree", fields: [parentId], references: [id], onDelete: Cascade)
-  children  Note[]   @relation("NoteTree")
-  position  Float    @default(0)
-  icon      String?
-  cover     String?
+  parentId   String?
+  parent     Note?    @relation("NoteTree", fields: [parentId], references: [id], onDelete: Cascade)
+  children   Note[]   @relation("NoteTree")
+  position   Float    @default(0)
+  icon       String?
+  cover      String?
   /// Block-editor document (BlockNote JSON). `body` keeps a markdown copy for search, AI and task finding.
-  content   Json?
+  content    Json?
   /// A database page: its children are rows. dbSchema holds properties and view settings.
-  isDatabase Boolean @default(false)
-  dbSchema  Json?
+  isDatabase Boolean  @default(false)
+  dbSchema   Json?
   /// A database row's property values, keyed by property id.
-  props     Json?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  props      Json?
+  /// Row values as text ("Status: Done · Date: 2026-12-20"), so search and the assistant can see them.
+  propsText  String   @default("")
+  createdAt  DateTime @default(now())
+  updatedAt  DateTime @updatedAt
 
   @@index([userId, updatedAt])
   @@index([userId, parentId])
@@ -564,6 +566,8 @@ model WhatsappGroup {
   watched        Boolean               @default(false)
   /// Messages sent up to this time have already been read by AI.
   processedUntil DateTime?
+  /// Messages already read in the minute of processedUntil (exports only have minutes, so the next export repeats them).
+  boundaryKeys   String[]              @default([])
   lastScanAt     DateTime?
   lastScanNote   String?
   scanning       Boolean               @default(false)
@@ -605,22 +609,22 @@ model ChatInsight {
 
 /// "When <trigger> happens, do <steps>".
 model AutomationRule {
-  id           String          @id @default(cuid())
-  userId       String
-  user         User            @relation(fields: [userId], references: [id], onDelete: Cascade)
-  name         String
-  enabled      Boolean         @default(true)
-  trigger      Json
-  steps        Json
+  id         String          @id @default(cuid())
+  userId     String
+  user       User            @relation(fields: [userId], references: [id], onDelete: Cascade)
+  name       String
+  enabled    Boolean         @default(true)
+  trigger    Json
+  steps      Json
   /// Secret part of the incoming-webhook URL, for webhook triggers.
-  hookToken    String?         @unique
-  nextRunAt    DateTime?
-  lastRunAt    DateTime?
-  lastStatus   String?
-  runCount     Int             @default(0)
-  createdAt    DateTime        @default(now())
-  updatedAt    DateTime        @updatedAt
-  runs         AutomationRun[]
+  hookToken  String?         @unique
+  nextRunAt  DateTime?
+  lastRunAt  DateTime?
+  lastStatus String?
+  runCount   Int             @default(0)
+  createdAt  DateTime        @default(now())
+  updatedAt  DateTime        @updatedAt
+  runs       AutomationRun[]
 
   @@index([userId])
   @@index([enabled, nextRunAt])

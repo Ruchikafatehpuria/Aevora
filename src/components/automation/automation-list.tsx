@@ -4,7 +4,7 @@ import { useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { CheckCircle2, Clock, Loader2, Play, Plus, Sparkles, Workflow, XCircle } from "lucide-react";
-import { createFromTemplate, runRuleNow, setRuleEnabled } from "@/lib/automation/actions";
+import { runRuleNow, setRuleEnabled } from "@/lib/automation/actions";
 import { TEMPLATES } from "@/lib/automation/types";
 import { cn } from "@/lib/utils";
 import { buttonClass } from "@/components/ui/button";
@@ -112,16 +112,14 @@ export function AutomationList({ rules }: { rules: RuleRow[] }) {
         <h2 className="flex items-center gap-1.5 text-sm font-semibold text-ink"><Sparkles className="h-4 w-4 text-accent" /> Start from a template</h2>
         <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {TEMPLATES.map((t, i) => (
-            <button
+            <Link
               key={t.name}
-              type="button"
-              disabled={!!busy}
-              onClick={() => act(`t${i}`, () => createFromTemplate(i), (x) => router.push(`/automation/${x.id}`))}
-              className="rounded-lg border border-border bg-surface p-4 text-left transition-colors hover:border-border-strong hover:bg-surface-2/50 disabled:opacity-60"
+              href={`/automation/new?template=${i}`}
+              className="rounded-lg border border-border bg-surface p-4 text-left transition-colors hover:border-border-strong hover:bg-surface-2/50"
             >
-              <p className="flex items-center gap-2 font-medium text-ink">{busy === `t${i}` && <Loader2 className="h-4 w-4 animate-spin" />}{t.name}</p>
+              <p className="font-medium text-ink">{t.name}</p>
               <p className="mt-1 text-sm text-ink-2">{t.description}</p>
-            </button>
+            </Link>
           ))}
         </div>
       </section>

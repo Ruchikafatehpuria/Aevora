@@ -8,7 +8,7 @@ import { requireUser } from "@/lib/auth/session";
 import { rateLimit } from "@/lib/rate-limit";
 import { normalizeTags, normalizeUrl } from "./shared";
 import { fire } from "@/lib/automation/hooks";
-import { COVERS, DbSchema, coerceValue, defaultDbSchema, initialRowProps, parseDbSchema, type RowProps } from "./pages";
+import { COVERS, DbSchema, coerceValue, convertValue, defaultDbSchema, initialRowProps, parseDbSchema, propsSummary, type RowProps } from "./pages";
 
 type Result<T = object> = ({ ok: true } & T) | { ok: false; error: string };
 
@@ -64,7 +64,19 @@ function refresh(all: boolean) {
 }
 
 async function ownedPage(userId: string, id: string) {
-  return db.note.findFirst({ where: { id, userId }, select: { id: true, isDatabase: true, dbSchema: true, parentId: true } });
+  return db.note.findFirst({ where: { id, userId }, select: { id: true, isDatabase: true, dbSchema: true, parentId: true, props: true } });
+}
+
+/** How many levels deep a page is (0 at the top). */
+async function depthOf(userId: string, id: string) {
+  const [row] = await db.$queryRaw<{ d: number }[]>`
+    WITH RECURSIVE up AS (
+      SELECT "parentId", 0 AS depth FROM "notes" WHERE id = ${id} AND "userId" = ${userId}
+      UNION ALL
+      SELECT n."parentId", up.depth + 1 FROM "notes" n JOIN up ON n.id = up."parentId" WHERE up.depth < 40
+    )
+    SELECT MAX(depth)::int AS d FROM up`;
+  return row?.d ?? 0;
 }
 
 export async function createNote(
@@ -82,10 +94,16 @@ export async function createNote(
   if (c.data.url && !c.data.title) c.data.title = new URL(c.data.url as string).hostname.replace(/^www\./, "");
 
   let rowProps: RowProps | undefined;
+  let propsText = "";
   if (parentId) {
     const parent = await ownedPage(user.id, parentId);
     if (!parent) return { ok: false, error: "The parent page no longer exists." };
-    if (parent.isDatabase) rowProps = initialRowProps(parseDbSchema(parent.dbSchema), props);
+    if ((await depthOf(user.id, parentId)) >= MAX_DEPTH) return { ok: false, error: `Pages can be nested up to ${MAX_DEPTH} levels deep.` };
+    if (parent.isDatabase) {
+      const schema = parseDbSchema(parent.dbSchema);
+      rowProps = initialRowProps(schema, props);
+      propsText = propsSummary(schema, rowProps);
+    }
   }
   const last = await db.note.findFirst({ where: { userId: user.id, parentId: parentId ?? null }, orderBy: { position: "desc" }, select: { position: true } });
 
@@ -96,7 +114,7 @@ export async function createNote(
       parentId: parentId ?? null,
       position: (last?.position ?? 0) + 1,
       ...(isDatabase ? { isDatabase: true, dbSchema: defaultDbSchema(), title: (c.data.title as string) || "Untitled database" } : {}),
-      ...(rowProps ? { props: rowProps } : {}),
+      ...(rowProps ? { props: rowProps, propsText } : {}),
     },
     select: { id: true },
   });
@@ -132,7 +150,9 @@ export async function movePage(id: string, parentId: string | null): Promise<Res
   const user = await requireUser();
   const page = await ownedPage(user.id, id);
   if (!page) return { ok: false, error: "This page no longer exists." };
+  if (parentId === page.parentId) return { ok: true };
   let props: RowProps | null = null;
+  let propsText = "";
   if (parentId) {
     if (parentId === id) return { ok: false, error: "A page can't go inside itself." };
     const target = await ownedPage(user.id, parentId);
@@ -143,12 +163,26 @@ export async function movePage(id: string, parentId: string | null): Promise<Res
       if (cur === id || depth > MAX_DEPTH) return { ok: false, error: "A page can't go inside one of its own sub-pages." };
       cur = (await db.note.findFirst({ where: { id: cur, userId: user.id }, select: { parentId: true } }))?.parentId ?? null;
     }
-    if (target.isDatabase) props = initialRowProps(parseDbSchema(target.dbSchema));
+    if ((await depthOf(user.id, parentId)) >= MAX_DEPTH) return { ok: false, error: `Pages can be nested up to ${MAX_DEPTH} levels deep.` };
+    if (target.isDatabase) {
+      // Values carry over where the new database has a matching property (same id, or the same name).
+      const schema = parseDbSchema(target.dbSchema);
+      const old = (page.props as RowProps | null) ?? {};
+      const from = page.parentId ? await ownedPage(user.id, page.parentId) : null;
+      const fromSchema = from?.isDatabase ? parseDbSchema(from.dbSchema) : null;
+      const preset: RowProps = {};
+      for (const p of schema.props) {
+        const src = fromSchema?.props.find((q) => q.id === p.id) ?? fromSchema?.props.find((q) => q.name.toLowerCase() === p.name.toLowerCase());
+        if (src && src.id in old) preset[p.id] = convertValue(src, p, old[src.id]);
+      }
+      props = initialRowProps(schema, preset);
+      propsText = propsSummary(schema, props);
+    }
   }
   const last = await db.note.findFirst({ where: { userId: user.id, parentId }, orderBy: { position: "desc" }, select: { position: true } });
   await db.note.update({
     where: { id },
-    data: { parentId, position: (last?.position ?? 0) + 1, props: props ?? Prisma.DbNull },
+    data: { parentId, position: (last?.position ?? 0) + 1, props: props ?? Prisma.DbNull, propsText },
   });
   refresh(true);
   return { ok: true };
@@ -161,8 +195,28 @@ export async function updateDatabase(id: string, raw: unknown): Promise<Result> 
   if (!parsed.success) return { ok: false, error: parsed.error.issues[0]!.message };
   const ids = parsed.data.props.map((p) => p.id);
   if (new Set(ids).size !== ids.length) return { ok: false, error: "Two properties share an id." };
-  const res = await db.note.updateMany({ where: { id, userId: user.id, isDatabase: true }, data: { dbSchema: parsed.data } });
-  if (!res.count) return { ok: false, error: "This database no longer exists." };
+  const current = await db.note.findFirst({ where: { id, userId: user.id, isDatabase: true }, select: { dbSchema: true } });
+  if (!current) return { ok: false, error: "This database no longer exists." };
+  const before = parseDbSchema(current.dbSchema);
+  const next = parsed.data;
+  if (JSON.stringify(before.props) === JSON.stringify(next.props)) {
+    await db.note.update({ where: { id }, data: { dbSchema: next } });
+  } else {
+    // Properties changed: convert row values to the new types and options, drop removed ones, refresh the search text.
+    const rows = await db.note.findMany({ where: { parentId: id, userId: user.id }, select: { id: true, props: true } });
+    await db.$transaction(async (tx) => {
+      await tx.note.update({ where: { id }, data: { dbSchema: next } });
+      for (const r of rows) {
+        const old = (r.props as RowProps | null) ?? {};
+        const props: RowProps = {};
+        for (const p of next.props) {
+          const was = before.props.find((q) => q.id === p.id);
+          if (was) props[p.id] = convertValue(was, p, old[p.id]);
+        }
+        await tx.note.update({ where: { id: r.id }, data: { props, propsText: propsSummary(next, props) } });
+      }
+    }, { timeout: 60_000 });
+  }
   refresh(false);
   return { ok: true };
 }
@@ -177,7 +231,7 @@ export async function setRowProp(rowId: string, propId: string, value: unknown):
   const before = ((row.props as RowProps | null) ?? {})[propId] ?? null;
   const after = coerceValue(prop, value);
   const props = { ...((row.props as RowProps | null) ?? {}), [propId]: after };
-  await db.note.update({ where: { id: rowId }, data: { props } });
+  await db.note.update({ where: { id: rowId }, data: { props, propsText: propsSummary(parseDbSchema(row.parent.dbSchema), props) } });
   if ((prop.type === "select" || prop.type === "status") && before !== after) {
     fire(user.id, "page.row_changed", {
       title: row.title || "Untitled",
@@ -208,5 +262,5 @@ export async function listMoveTargets(): Promise<Result<{ pages: { id: string; t
   const user = await requireUser();
   const { pageTree } = await import("./tree");
   const pages = await pageTree(user.id);
-  return { ok: true, pages: pages.map((p) => ({ id: p.id, title: p.title, icon: p.icon, isDatabase: p.isDatabase, parentId: p.parentId })) };
+  return { ok: true, pages: pages.filter((p) => p.inTree).map((p) => ({ id: p.id, title: p.title, icon: p.icon, isDatabase: p.isDatabase, parentId: p.parentId })) };
 }

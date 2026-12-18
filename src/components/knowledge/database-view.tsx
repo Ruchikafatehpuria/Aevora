@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef, useState, useTransition } from "react";
+import { useEffect, useRef, useState, useTransition } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import { createNote, deleteNote, setRowProp, updateDatabase, updateNote } from "@/lib/knowledge/actions";
 import {
-  COLORS, PROP_TYPES, coerceValue, newId, optionClass, propTypeLabel,
+  COLORS, PROP_TYPES, coerceValue, convertValue, newId, optionClass, propTypeLabel,
   type DbProp, type DbSchema, type OptionColor, type PropType, type PropValue, type RowProps, type SelectOption,
 } from "@/lib/knowledge/pages";
 import { normalizeUrl } from "@/lib/knowledge/shared";
@@ -47,10 +47,25 @@ export function DatabaseView({ dbId, schema: initialSchema, rows: initialRows }:
 
   const saveSchema = async (next: DbSchema) => {
     const prev = schema;
+    const prevRows = rows;
     setSchema(next);
+    // Same conversion the server does: values follow a property's new type and options.
+    if (JSON.stringify(prev.props) !== JSON.stringify(next.props)) {
+      setRows((rs) =>
+        rs.map((r) => {
+          const props: RowProps = {};
+          for (const p of next.props) {
+            const was = prev.props.find((q) => q.id === p.id);
+            if (was) props[p.id] = convertValue(was, p, r.props[p.id]);
+          }
+          return { ...r, props };
+        }),
+      );
+    }
     const res = await updateDatabase(dbId, next);
     if (!res.ok) {
       setSchema(prev);
+      setRows(prevRows);
       setError(res.error);
     } else setError(null);
   };
@@ -77,6 +92,14 @@ export function DatabaseView({ dbId, schema: initialSchema, rows: initialRows }:
       for (const p of schema.props) if (!(p.id in props) && p.type === "status" && p.options?.length) props[p.id] = p.options[0]!.id;
       setRows((rs) => [...rs, { id: res.id, title: "", icon: null, props }]);
     });
+
+  // Deleting takes two clicks: the row's page, and everything inside it, goes too.
+  const [confirmDelete, setConfirmDelete] = useState<string | null>(null);
+  useEffect(() => {
+    if (!confirmDelete) return;
+    const t = setTimeout(() => setConfirmDelete(null), 3000);
+    return () => clearTimeout(t);
+  }, [confirmDelete]);
 
   const removeRow = async (rowId: string) => {
     setRows((rs) => rs.filter((r) => r.id !== rowId));
@@ -176,14 +199,20 @@ export function DatabaseView({ dbId, schema: initialSchema, rows: initialRows }:
                       <Link href={`/knowledge/${r.id}`} className="flex shrink-0 items-center gap-1 rounded border border-border bg-surface px-1.5 py-0.5 text-xs text-ink-2 opacity-0 hover:text-ink focus:opacity-100 group-hover:opacity-100">
                         <Maximize2 className="h-3 w-3" /> Open
                       </Link>
-                      <button type="button" onClick={() => removeRow(r.id)} className="shrink-0 rounded p-1 text-ink-3 opacity-0 hover:bg-surface-2 hover:text-danger focus:opacity-100 group-hover:opacity-100" aria-label={`Delete ${r.title || "Untitled"}`}>
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                      {confirmDelete === r.id ? (
+                        <button type="button" onClick={() => removeRow(r.id)} className="shrink-0 rounded bg-danger px-1.5 py-0.5 text-xs font-medium text-white" aria-label={`Confirm deleting ${r.title || "Untitled"}`}>
+                          Delete?
+                        </button>
+                      ) : (
+                        <button type="button" onClick={() => setConfirmDelete(r.id)} className="shrink-0 rounded p-1 text-ink-3 opacity-0 hover:bg-surface-2 hover:text-danger focus:opacity-100 group-hover:opacity-100" aria-label={`Delete ${r.title || "Untitled"}`}>
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
                     </div>
                   </td>
                   {schema.props.map((p) => (
                     <td key={p.id} className="border-l border-border px-1 py-0.5 align-middle">
-                      <ValueCell prop={p} value={r.props[p.id] ?? null} onChange={(v) => setValue(r.id, p, v)} onAddOption={(o) => saveSchema(withOption(schema, p.id, o))} />
+                      <ValueCell prop={p} value={r.props[p.id] ?? null} onChange={(v, np) => setValue(r.id, np ?? p, v)} onAddOption={(o) => saveSchema(withOption(schema, p.id, o))} />
                     </td>
                   ))}
                   <td className="border-l border-border" />
@@ -275,7 +304,8 @@ function Board({ rows, prop, schema, onMove, onAdd, adding }: { rows: DbRow[]; p
 function formatDate(ymd: string) {
   const [y, m, d] = ymd.split("-").map(Number);
   if (!y || !m || !d) return ymd;
-  return new Date(y, m - 1, d).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+  // Fixed locale and zone, so the server and the browser render the same text.
+  return new Date(Date.UTC(y, m - 1, d)).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
 }
 
 /** Text that edits in place and saves on blur or Enter. */
@@ -305,7 +335,7 @@ function TextCell({ value, onSave, placeholder, className, inputMode }: { value:
   );
 }
 
-export function ValueCell({ prop, value, onChange, onAddOption }: { prop: DbProp; value: PropValue; onChange: (v: unknown) => void; onAddOption: (o: SelectOption) => void }) {
+export function ValueCell({ prop, value, onChange, onAddOption }: { prop: DbProp; value: PropValue; onChange: (v: unknown, prop?: DbProp) => void; onAddOption: (o: SelectOption) => void }) {
   switch (prop.type) {
     case "checkbox":
       return (
@@ -347,7 +377,7 @@ export function ValueCell({ prop, value, onChange, onAddOption }: { prop: DbProp
   }
 }
 
-function OptionCell({ prop, value, onChange, onAddOption }: { prop: DbProp; value: string | null; onChange: (v: unknown) => void; onAddOption: (o: SelectOption) => void }) {
+function OptionCell({ prop, value, onChange, onAddOption }: { prop: DbProp; value: string | null; onChange: (v: unknown, prop?: DbProp) => void; onAddOption: (o: SelectOption) => void }) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const current = prop.options?.find((o) => o.id === value);
@@ -359,7 +389,8 @@ function OptionCell({ prop, value, onChange, onAddOption }: { prop: DbProp; valu
     if (!name) return;
     const o: SelectOption = { id: newId(), name, color: COLORS[(prop.options?.length ?? 0) % COLORS.length]! };
     onAddOption(o);
-    onChange(o.id);
+    // The new option isn't in `prop` until the next render, so pass the updated property along.
+    onChange(o.id, { ...prop, options: [...(prop.options ?? []), o] });
     setOpen(false);
     setQuery("");
   };

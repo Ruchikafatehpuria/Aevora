@@ -19,9 +19,10 @@ export function PageTree({ pages }: { pages: TreePage[] }) {
   const [, start] = useTransition();
 
   const byParent = useMemo(() => {
-    const ids = new Set(pages.map((p) => p.id));
+    const tree = pages.filter((p) => p.inTree);
+    const ids = new Set(tree.map((p) => p.id));
     const m = new Map<string | null, TreePage[]>();
-    for (const p of pages) {
+    for (const p of tree) {
       // A page whose parent isn't listed (e.g. a link) shows at the top level.
       const key = p.parentId && ids.has(p.parentId) ? p.parentId : null;
       m.set(key, [...(m.get(key) ?? []), p]);
@@ -31,11 +32,21 @@ export function PageTree({ pages }: { pages: TreePage[] }) {
 
   const activeId = pathname.startsWith("/knowledge/") ? pathname.split("/")[2] : null;
 
+  // Which pages are expanded is remembered on this device. Saving waits until the saved set has loaded.
+  const [loaded, setLoaded] = useState(false);
   useEffect(() => {
     try {
-      setOpen(new Set(JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]")));
+      const saved: string[] = JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]");
+      setOpen((prev) => new Set([...saved, ...prev]));
     } catch {}
+    setLoaded(true);
   }, []);
+  useEffect(() => {
+    if (!loaded) return;
+    try {
+      localStorage.setItem(OPEN_KEY, JSON.stringify([...open].slice(-300)));
+    } catch {}
+  }, [open, loaded]);
 
   // Reveal the open page in the tree.
   useEffect(() => {
@@ -43,22 +54,16 @@ export function PageTree({ pages }: { pages: TreePage[] }) {
     const parentOf = new Map(pages.map((p) => [p.id, p.parentId]));
     const chain: string[] = [];
     for (let cur = parentOf.get(activeId) ?? null; cur; cur = parentOf.get(cur) ?? null) chain.push(cur);
-    if (chain.some((id) => !open.has(id))) persist(new Set([...open, ...chain]));
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (chain.length) setOpen((prev) => (chain.every((id) => prev.has(id)) ? prev : new Set([...prev, ...chain])));
   }, [activeId, pages]);
 
-  const persist = (next: Set<string>) => {
-    setOpen(next);
-    try {
-      localStorage.setItem(OPEN_KEY, JSON.stringify([...next].slice(-300)));
-    } catch {}
-  };
-  const toggle = (id: string) => {
-    const next = new Set(open);
-    if (next.has(id)) next.delete(id);
-    else next.add(id);
-    persist(next);
-  };
+  const toggle = (id: string) =>
+    setOpen((prev) => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
 
   const add = (parentId: string | null) => {
     setBusy(parentId ?? "root");
@@ -66,7 +71,7 @@ export function PageTree({ pages }: { pages: TreePage[] }) {
       const res = await createNote({ parentId });
       setBusy(null);
       if (res.ok) {
-        if (parentId) persist(new Set([...open, parentId]));
+        if (parentId) setOpen((prev) => new Set([...prev, parentId]));
         router.push(`/knowledge/${res.id}`);
       }
     });

@@ -322,8 +322,8 @@ export function PageView({
               <ValueCell
                 prop={p}
                 value={props[p.id] ?? null}
-                onChange={async (v) => {
-                  const val = coerceValue(p, v);
+                onChange={async (v, np) => {
+                  const val = coerceValue(np ?? p, v);
                   setProps((x) => ({ ...x, [p.id]: val }));
                   const res = await setRowProp(page.id, p.id, val);
                   if (!res.ok) setError(res.error);
@@ -434,7 +434,7 @@ export function PageView({
         <div className="mt-10 flex flex-wrap items-center gap-3 text-xs text-ink-3">
           {!sensitive && !page.isDatabase && body.trim().length > 20 && <FileTaskFinder noteId={page.id} fileName={title || "Untitled"} />}
           <span className="ml-auto">
-            {sensitive ? "Private: never shared with AI · " : ""}Created {new Date(page.createdAt).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}
+            {sensitive ? "Private: never shared with AI · " : ""}Created <span suppressHydrationWarning>{new Date(page.createdAt).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" })}</span>
           </span>
         </div>
       </div>

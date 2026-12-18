@@ -121,6 +121,25 @@ export function initialRowProps(schema: DbSchema, preset: RowProps = {}): RowPro
   return out;
 }
 
+/**
+ * A row value after its property changed (type, options) or null when it no longer fits: select ids become their
+ * names as text, text matching an option name becomes that option, and removed options are cleared.
+ */
+export function convertValue(before: DbProp, after: DbProp, v: PropValue | undefined): PropValue {
+  if (v === undefined || v === null) return after.type === "checkbox" ? false : null;
+  const isOpt = (p: DbProp) => p.type === "select" || p.type === "status";
+  if (isOpt(before)) {
+    const name = before.options?.find((o) => o.id === v)?.name ?? null;
+    if (isOpt(after)) return after.options?.some((o) => o.id === v) ? v : (after.options?.find((o) => o.name === name)?.id ?? null);
+    return coerceValue(after, name);
+  }
+  if (isOpt(after)) {
+    const text = String(v).trim().toLowerCase();
+    return after.options?.find((o) => o.name.toLowerCase() === text)?.id ?? null;
+  }
+  return coerceValue(after, v);
+}
+
 /** "Status: Done · Date: 2026-12-20", so search and the assistant can see a row's properties. */
 export function propsSummary(schema: DbSchema, props: RowProps) {
   const parts: string[] = [];

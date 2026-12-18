@@ -1,7 +1,7 @@
 import { notFound } from "next/navigation";
 import { requireUser } from "@/lib/auth/session";
 import { db } from "@/lib/db";
-import { parseDbSchema, type RowProps } from "@/lib/knowledge/pages";
+import { parseDbSchema, propsSummary, type RowProps } from "@/lib/knowledge/pages";
 import { ancestors, descendantCount } from "@/lib/knowledge/tree";
 import { PageView } from "@/components/knowledge/page-view";
 
@@ -44,10 +44,19 @@ export default async function KnowledgePage({ params }: { params: Promise<{ id: 
           take: 500,
         }),
     page.isDatabase
-      ? db.note.findMany({ where: { userId: user.id, parentId: id }, orderBy: [{ position: "asc" }, { createdAt: "asc" }], select: { id: true, title: true, icon: true, props: true }, take: 1000 })
+      ? db.note.findMany({ where: { userId: user.id, parentId: id }, orderBy: [{ position: "asc" }, { createdAt: "asc" }], select: { id: true, title: true, icon: true, props: true, propsText: true }, take: 1000 })
       : [],
     descendantCount(user.id, id),
   ]);
+  if (page.isDatabase) {
+    // Rows saved before row values were searchable get their search text now.
+    const schema = parseDbSchema(page.dbSchema);
+    const stale = rows.flatMap((r) => {
+      const text = propsSummary(schema, (r.props as RowProps | null) ?? {});
+      return text !== r.propsText ? [{ id: r.id, text }] : [];
+    });
+    if (stale.length) await db.$transaction(stale.map((r) => db.note.update({ where: { id: r.id }, data: { propsText: r.text } })));
+  }
 
   return (
     <PageView

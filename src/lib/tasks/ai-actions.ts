@@ -64,11 +64,23 @@ export async function findTasksInFile(fileId: string): Promise<FindResult> {
 
 export async function findTasksInNote(noteId: string): Promise<FindResult> {
   const user = await requireUser();
-  const note = await db.note.findFirst({ where: { id: noteId, userId: user.id }, select: { title: true, body: true, sensitive: true, createdAt: true } });
+  const note = await db.note.findFirst({ where: { id: noteId, userId: user.id }, select: { title: true, body: true, propsText: true, sensitive: true, createdAt: true } });
   if (!note) return { ok: false, error: "Note not found" };
-  if (note.sensitive) return { ok: false, error: "This note is marked private, so it's never sent to AI." };
-  if (!note.body.trim()) return { ok: false, error: "This note is empty." };
-  return extractTasks(user, `Note title: ${note.title || "Untitled"}`, note.body, note.createdAt);
+  if (note.sensitive || (await insidePrivatePage(user.id, noteId))) return { ok: false, error: "This page is private (or inside a private page), so it's never sent to AI." };
+  const text = [note.propsText, note.body].filter((t) => t.trim()).join("\n\n");
+  if (!text.trim()) return { ok: false, error: "This note is empty." };
+  return extractTasks(user, `Note title: ${note.title || "Untitled"}`, text, note.createdAt);
+}
+
+async function insidePrivatePage(userId: string, id: string) {
+  const [row] = await db.$queryRaw<{ n: number }[]>`
+    WITH RECURSIVE up AS (
+      SELECT "parentId", 0 AS depth FROM "notes" WHERE id = ${id} AND "userId" = ${userId}
+      UNION ALL
+      SELECT n."parentId", up.depth + 1 FROM "notes" n JOIN up ON n.id = up."parentId" WHERE up.depth < 30
+    )
+    SELECT COUNT(*)::int AS n FROM "notes" WHERE "userId" = ${userId} AND sensitive = true AND id IN (SELECT "parentId" FROM up)`;
+  return (row?.n ?? 0) > 0;
 }
 
 type FindResult = { ok: true; tasks: FoundTask[] } | { ok: false; error: string };

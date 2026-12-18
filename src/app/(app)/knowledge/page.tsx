@@ -26,6 +26,7 @@ export default async function KnowledgePage({ searchParams }: { searchParams: Pr
           OR: [
             { title: { contains: q, mode: "insensitive" } },
             { body: { contains: q, mode: "insensitive" } },
+            { propsText: { contains: q, mode: "insensitive" } },
             { url: { contains: q, mode: "insensitive" } },
             { tags: { has: q.toLowerCase().replace(/^#/, "") } },
           ],

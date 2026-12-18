@@ -85,6 +85,7 @@ export async function attachArchiveToGroup(userId: string, archiveId: string, ch
 }
 
 type Line = { at: Date; sender: string | null; body: string };
+const keyOf = (at: Date, sender: string | null, body: string) => `${at.getTime()}|${sender}|${body.slice(0, 200)}`;
 
 /**
  * Reads a group's messages that AI hasn't seen yet (across all its imports, overlapping exports de-duplicated),
@@ -102,24 +103,32 @@ export async function scanGroup(userId: string, groupId: string): Promise<{ ok: 
   try {
     const group = await db.whatsappGroup.findUniqueOrThrow({ where: { id: groupId }, include: { user: { select: { name: true } } } });
     const since = group.processedUntil ?? new Date(Date.now() - FIRST_SCAN_DAYS * 86_400_000);
+    // Times are wall-clock (no zone), so "now" there is at most ~14h ahead of UTC: anything later is a misread date.
+    const future = new Date(Date.now() + 36 * 3600_000);
     const rows = await db.whatsappMessage.findMany({
-      where: { archive: { groupId, userId }, isSystem: false, sentAt: { gt: since } },
-      orderBy: [{ sentAt: "asc" }, { seq: "asc" }],
+      where: { archive: { groupId, userId }, isSystem: false, sentAt: { gte: since } },
+      orderBy: [{ sentAt: "desc" }, { seq: "desc" }],
       select: { sentAt: true, sender: true, body: true },
       take: 20_000,
     });
-    // The same message appears in every later export of the chat.
-    const seen = new Set<string>();
+    rows.reverse();
+    // The same message appears in every later export of the chat; the boundary minute was partly read already.
+    const seen = new Set<string>(group.processedUntil ? group.boundaryKeys : []);
     let lines: Line[] = [];
+    let skippedFuture = 0;
     for (const r of rows) {
-      const key = `${r.sentAt!.getTime()}|${r.sender}|${r.body}`;
+      const key = keyOf(r.sentAt!, r.sender, r.body);
       if (seen.has(key) || !r.body.trim() || r.body === "‹media not included in export›") continue;
       seen.add(key);
+      if (r.sentAt! > future) {
+        skippedFuture++;
+        continue;
+      }
       lines.push({ at: r.sentAt!, sender: r.sender, body: r.body });
     }
-    let note: string | null = null;
+    let note: string | null = skippedFuture ? `${skippedFuture} message${skippedFuture === 1 ? " has a date" : "s have dates"} in the future (the export's date format may be unusual), so ${skippedFuture === 1 ? "it was" : "they were"} skipped.` : null;
     if (lines.length > MAX_MESSAGES) {
-      note = `Read the latest ${MAX_MESSAGES} new messages; ${lines.length - MAX_MESSAGES} older ones were skipped.`;
+      note = `Read the newest ${MAX_MESSAGES} new messages; ${lines.length - MAX_MESSAGES} older ones were skipped.`;
       lines = lines.slice(-MAX_MESSAGES);
     }
     if (!lines.length) {
@@ -145,6 +154,7 @@ export async function scanGroup(userId: string, groupId: string): Promise<{ ok: 
 
     let added = 0;
     let offset = 0;
+    const events: Awaited<ReturnType<typeof db.chatInsight.create>>[] = [];
     for (const [i, chunk] of chunks.entries()) {
       let items: z.infer<typeof Found>["items"];
       try {
@@ -162,51 +172,61 @@ export async function scanGroup(userId: string, groupId: string): Promise<{ ok: 
         note = `The AI service was busy, so ${i ? "only part of" : "none of"} the new messages were read. Try "Read new messages" again later.`;
         break;
       }
-      const created = [];
-      for (const it of items) {
-        const title = it.title.trim().slice(0, 300);
-        if (!title) continue;
-        const atMatch = it.messageAt && /^(\d{4}-\d{2}-\d{2})/.exec(it.messageAt);
-        const msgAt = atMatch ? lines.find((l) => fmt(l.at).startsWith(it.messageAt!.slice(0, 16)))?.at ?? null : null;
-        created.push(
-          await db.chatInsight.create({
-            data: {
-              userId,
-              groupId,
-              kind: it.kind,
-              title,
-              detail: it.detail?.trim().slice(0, 1000) || null,
-              date: isValidYmd(it.date) ? it.date : null,
-              time: isValidYmd(it.date) && isValidHm(it.time) ? it.time : null,
-              url: it.url && /^https?:\/\//i.test(it.url.trim()) ? it.url.trim().slice(0, 2000) : null,
-              sender: it.sender?.trim().slice(0, 100) || null,
-              evidence: it.evidence?.trim().slice(0, 300) || null,
-              messageAt: msgAt,
-            },
-          }),
-        );
-      }
-      added += created.length;
+      const done = lines.slice(offset, offset + chunk.length);
       offset += chunk.length;
-      // Messages in this part are done, even if a later part fails.
-      await db.whatsappGroup.update({ where: { id: groupId }, data: { processedUntil: lines[offset - 1]!.at } });
-      for (const c of created) {
-        await emitEvent(userId, "whatsapp.insight", {
-          group: group.name,
-          kind: c.kind,
-          title: c.title,
-          detail: c.detail ?? "",
-          date: c.date ?? "",
-          time: c.time ?? "",
-          url: c.url ?? "",
-          sender: c.sender ?? "",
-          link: `/whatsapp?group=${groupId}`,
-          insightId: c.id,
-        });
-      }
+      const last = done.at(-1)!.at;
+      // Messages in this part are done, even if a later part fails: findings and progress are saved together.
+      const created = await db.$transaction(async (tx) => {
+        const out = [];
+        for (const it of items) {
+          const title = it.title.trim().slice(0, 300);
+          if (!title) continue;
+          const msgAt = it.messageAt ? (done.find((l) => fmt(l.at).startsWith(it.messageAt!.slice(0, 16)))?.at ?? null) : null;
+          out.push(
+            await tx.chatInsight.create({
+              data: {
+                userId,
+                groupId,
+                kind: it.kind,
+                title,
+                detail: it.detail?.trim().slice(0, 1000) || null,
+                date: isValidYmd(it.date) ? it.date : null,
+                time: isValidYmd(it.date) && isValidHm(it.time) ? it.time : null,
+                url: it.url && /^https?:\/\//i.test(it.url.trim()) ? it.url.trim().slice(0, 2000) : null,
+                sender: it.sender?.trim().slice(0, 100) || null,
+                evidence: it.evidence?.trim().slice(0, 300) || null,
+                messageAt: msgAt,
+              },
+            }),
+          );
+        }
+        const prevKeys = group.processedUntil?.getTime() === last.getTime() ? group.boundaryKeys : [];
+        const boundaryKeys = [...new Set([...prevKeys, ...done.filter((l) => l.at.getTime() === last.getTime()).map((l) => keyOf(l.at, l.sender, l.body))])].slice(-500);
+        await tx.whatsappGroup.update({ where: { id: groupId }, data: { processedUntil: last, boundaryKeys } });
+        group.processedUntil = last;
+        group.boundaryKeys = boundaryKeys;
+        return out;
+      });
+      added += created.length;
+      events.push(...created);
     }
     const summary = note ?? (added ? `Found ${added} item${added === 1 ? "" : "s"} in ${lines.length} new messages.` : `Nothing important in ${lines.length} new messages.`);
     await db.whatsappGroup.update({ where: { id: groupId }, data: { scanning: false, lastScanNote: summary } });
+    // Automations run after the read is saved, so a slow automation can't leave the group stuck or half-read.
+    for (const c of events) {
+      await emitEvent(userId, "whatsapp.insight", {
+        group: group.name,
+        kind: c.kind,
+        title: c.title,
+        detail: c.detail ?? "",
+        date: c.date ?? "",
+        time: c.time ?? "",
+        url: c.url ?? "",
+        sender: c.sender ?? "",
+        link: `/whatsapp?group=${groupId}`,
+        insightId: c.id,
+      });
+    }
     return { ok: true, added, note: summary };
   } catch (e) {
     console.error("scanGroup", e);

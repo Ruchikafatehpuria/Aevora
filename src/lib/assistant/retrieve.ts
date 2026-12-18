@@ -68,12 +68,21 @@ async function firstPassages(userId: string, fileId: string, limit: number): Pro
 export async function retrieveNotes(userId: string, query: string, limit = 4): Promise<Passage[]> {
   const tsq = toOrQuery(query);
   if (!tsq) return [];
-  const rows = await db.$queryRaw<{ id: string; title: string; body: string; url: string | null; tags: string[]; rank: number }[]>`
-    SELECT id, title, body, url, tags,
-           ts_rank(to_tsvector('simple'::regconfig, title || ' ' || array_to_string(tags, ' ') || ' ' || body), to_tsquery('simple', ${tsq}))::float AS rank
+  // A page inside a private page is private too.
+  const rows = await db.$queryRaw<{ id: string; title: string; body: string; propsText: string; url: string | null; tags: string[]; rank: number }[]>`
+    SELECT id, title, body, "propsText", url, tags,
+           ts_rank(to_tsvector('simple'::regconfig, title || ' ' || array_to_string(tags, ' ') || ' ' || "propsText" || ' ' || body), to_tsquery('simple', ${tsq}))::float AS rank
     FROM "notes"
     WHERE "userId" = ${userId} AND sensitive = false
-      AND to_tsvector('simple'::regconfig, title || ' ' || array_to_string(tags, ' ') || ' ' || coalesce(url, '') || ' ' || body) @@ to_tsquery('simple', ${tsq})
+      AND to_tsvector('simple'::regconfig, title || ' ' || array_to_string(tags, ' ') || ' ' || coalesce(url, '') || ' ' || "propsText" || ' ' || body) @@ to_tsquery('simple', ${tsq})
+      AND id NOT IN (
+        WITH RECURSIVE hidden AS (
+          SELECT id, 0 AS depth FROM "notes" WHERE "userId" = ${userId} AND sensitive = true
+          UNION ALL
+          SELECT c.id, hidden.depth + 1 FROM "notes" c JOIN hidden ON c."parentId" = hidden.id WHERE hidden.depth < 30
+        )
+        SELECT id FROM hidden
+      )
     ORDER BY rank DESC, "updatedAt" DESC
     LIMIT ${limit}`;
   return rows.map((r) => ({
@@ -82,7 +91,7 @@ export async function retrieveNotes(userId: string, query: string, limit = 4): P
     fileName: `Note: ${r.title || "Untitled"}`,
     extension: "note",
     page: null,
-    text: [r.url ? `Link: ${r.url}` : null, r.tags.length ? `Tags: ${r.tags.map((t) => `#${t}`).join(" ")}` : null, r.body.slice(0, 3000)].filter(Boolean).join("\n"),
+    text: [r.url ? `Link: ${r.url}` : null, r.tags.length ? `Tags: ${r.tags.map((t) => `#${t}`).join(" ")}` : null, r.propsText || null, r.body.slice(0, 3000)].filter(Boolean).join("\n"),
     rank: r.rank,
   }));
 }

@@ -1,21 +1,28 @@
 import "server-only";
 import { db } from "@/lib/db";
 
-export type TreePage = { id: string; title: string; icon: string | null; parentId: string | null; isDatabase: boolean; pinned: boolean };
+export type TreePage = { id: string; title: string; icon: string | null; parentId: string | null; isDatabase: boolean; pinned: boolean; inTree: boolean };
 
 /**
- * Pages for the sidebar. Database rows and saved links stay out of it:
- * rows live in their database's table, links in Knowledge.
+ * Pages for the sidebar: everything reachable from the top-level pages without entering a database (rows, and
+ * pages inside rows, live in their database's table; top-level saved links live in Knowledge). Favorites that
+ * aren't in the tree (a starred row) come too, with inTree false.
  */
 export async function pageTree(userId: string): Promise<TreePage[]> {
   return db.$queryRaw<TreePage[]>`
-    SELECT n.id, n.title, n.icon, n."parentId", n."isDatabase", n.pinned
-    FROM "notes" n
-    LEFT JOIN "notes" p ON p.id = n."parentId"
-    WHERE n."userId" = ${userId}
-      AND (p.id IS NULL OR p."isDatabase" = false)
-      AND (n.url IS NULL OR n."parentId" IS NOT NULL)
-    ORDER BY n.position ASC, n."createdAt" ASC
+    WITH RECURSIVE t AS (
+      SELECT id, title, icon, "parentId", "isDatabase", pinned, position, "createdAt", 0 AS depth
+      FROM "notes" WHERE "userId" = ${userId} AND "parentId" IS NULL AND url IS NULL
+      UNION ALL
+      SELECT n.id, n.title, n.icon, n."parentId", n."isDatabase", n.pinned, n.position, n."createdAt", t.depth + 1
+      FROM "notes" n JOIN t ON n."parentId" = t.id
+      WHERE t."isDatabase" = false AND t.depth < 30
+    )
+    SELECT id, title, icon, "parentId", "isDatabase", pinned, true AS "inTree", position, "createdAt" FROM t
+    UNION ALL
+    SELECT id, title, icon, "parentId", "isDatabase", pinned, false AS "inTree", position, "createdAt" FROM "notes"
+    WHERE "userId" = ${userId} AND pinned = true AND "parentId" IS NOT NULL AND id NOT IN (SELECT id FROM t)
+    ORDER BY position ASC, "createdAt" ASC
     LIMIT 1000`;
 }
 
